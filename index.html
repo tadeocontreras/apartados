@@ -1,0 +1,466 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<meta name="theme-color" content="#140C26" />
+<title>Apartados — de Tadeo</title>
+<style>html,body{margin:0;padding:0;background:#140C26;-webkit-text-size-adjust:100%}</style>
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone@7/babel.min.js"></script>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useMemo, useRef } = React;
+
+
+const store = {
+  async get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  async set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
+};
+
+const BUCKETS = [
+  { key: "renta",         nivel: 1, label: "Renta",          icon: "🏠", color: "#A78BFA", sub: "sube hasta tu tope" },
+  { key: "servicios",     nivel: 1, label: "Servicios",      icon: "💡", color: "#38BDF8", sub: "tope mensual (entre las 2 quincenas)" },
+  { key: "despensa",      nivel: 1, label: "Despensa",       icon: "🛒", color: "#FBBF24", sub: "tope mensual (entre las 2 quincenas)" },
+  { key: "psicologo",     nivel: 1, label: "Psicólogo",      icon: "🧠", color: "#C084FC", sub: "se mantiene · por quincena" },
+  { key: "salud",         nivel: 1, label: "Salud",          icon: "🩺", color: "#2DD4BF", sub: "gota 3% → colchón" },
+  { key: "suscripciones", nivel: 1, label: "Suscripciones",  icon: "🎟️", color: "#818CF8", sub: "tope mensual · antes que deuda" },
+  { key: "ropa",          nivel: 2, label: "Ropa",           icon: "👕", color: "#F472B6", sub: "gota 3%, sin tope" },
+  { key: "deuda",         nivel: 2, label: "Deuda / Ahorro", icon: "💸", color: "#FB7185", sub: "el grueso del sobrante" },
+  { key: "parati",        nivel: 2, label: "Para ti",        icon: "🎉", color: "#34D399", sub: "lo que quede" },
+  { key: "inversion",     nivel: 3, label: "Inversión",      icon: "📈", color: "#FACC15", sub: "solo si pasa el umbral" },
+  { key: "cursos",        nivel: 3, label: "Cursos",         icon: "📚", color: "#60A5FA", sub: "solo si pasa el umbral" },
+];
+const NIVELES = { 1: "Sobrevivir · intocable", 2: "Estar bien · si sobró", 3: "Construir · solo quincenas fuertes" };
+const DEFAULT_CONFIG = { rentaMax: 8000, serviciosMax: 500, despensaMax: 500, psicologoQ: 600, suscripcionesMax: 850, saludColchon: 10000, umbral: 35000, saldoDeuda: 30000, deudaActiva: true, syncUrl: "" };
+const RATES = { salud: 0.03, ropa: 0.03, deudaConDeuda: 0.75, deudaSinDeuda: 0.40, construir: 0.60, inversion: 0.70 };
+
+const MESES = ["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"];
+const ALL_MONTHS = (() => { const o = []; for (let y = 2026; y <= 2027; y++) for (let m = 0; m < 12; m++) o.push(`${MESES[m]} ${y}`); return o; })();
+function currentMonthLabel() { const d = new Date(); const l = `${MESES[d.getMonth()]} ${d.getFullYear()}`; return ALL_MONTHS.includes(l) ? l : "Julio 2026"; }
+
+function balanceMap(entries, expenses, transfers) {
+  const b = {};
+  BUCKETS.forEach((k) => {
+    const asignado = entries.reduce((a, e) => a + (e.dist[k.key] || 0), 0);
+    const gastado = expenses.filter((x) => x.bucket === k.key).reduce((a, x) => a + x.amount, 0);
+    const tOut = transfers.filter((t) => t.from === k.key).reduce((a, t) => a + t.amount, 0);
+    const tIn = transfers.filter((t) => t.to === k.key).reduce((a, t) => a + t.amount, 0);
+    b[k.key] = { asignado, gastado, saldo: asignado - gastado - tOut + tIn };
+  });
+  return b;
+}
+
+function distribute(I, mes, entries, expenses, transfers, c) {
+  const bal = balanceMap(entries, expenses, transfers);
+  const allocM = (b) => entries.filter((e) => e.mes === mes).reduce((a, e) => a + (e.dist[b] || 0), 0);
+  const hasDebt = !!c.deudaActiva;
+  let rem = I;
+  const take = (v) => { v = Math.max(0, Math.min(rem, Math.round(v))); rem -= v; return v; };
+  const renta = take(Math.min(I * 0.25, Math.max(0, (c.rentaMax || 0) - allocM("renta"))));
+  const servicios = take(Math.max(0, (c.serviciosMax || 0) - allocM("servicios")));        // tope MENSUAL
+  const despensa = take(Math.max(0, (c.despensaMax || 0) - allocM("despensa")));            // tope MENSUAL
+  const psicologo = take(Math.max(0, (c.psicologoQ || 0) - bal.psicologo.saldo));           // quincenal, se mantiene
+  const salud = take(Math.min(I * RATES.salud, Math.max(0, (c.saludColchon || 0) - bal.salud.saldo)));
+  const suscripciones = take(Math.max(0, (c.suscripcionesMax || 0) - allocM("suscripciones"))); // tope MENSUAL
+  let S = rem;
+  const ropa = Math.max(0, Math.min(S, Math.round(I * RATES.ropa))); S -= ropa;
+  const deuda = Math.round(S * (hasDebt ? RATES.deudaConDeuda : RATES.deudaSinDeuda)); let S3 = S - deuda;
+  let inversion = 0, cursos = 0;
+  const construirOn = I > (c.umbral || Infinity);
+  if (construirOn) { const con = Math.round(S3 * RATES.construir); inversion = Math.round(con * RATES.inversion); cursos = con - inversion; }
+  const parati = Math.max(0, S3 - inversion - cursos);
+  return { dist: { renta, servicios, despensa, psicologo, salud, suscripciones, ropa, deuda, inversion, cursos, parati }, hasDebt, construirOn };
+}
+const fmt = (n) => (Number(n) || 0).toLocaleString("es-MX", { style: "currency", currency: "MXN", maximumFractionDigits: 0 });
+
+const C = { bg: "#140C26", panel: "#1E1338", panel2: "#271A47", line: "#392A5E", text: "#EDE7FB", muted: "#A99FC9", accent: "#8B5CF6", accentSoft: "#2A1D4D" };
+const card = { background: C.panel, border: `1px solid ${C.line}`, borderRadius: 16 };
+const moneyInput = { flex: 1, background: "transparent", border: "none", color: C.text, fontSize: 16, padding: "10px 6px", width: "100%" };
+const inputWrap = { display: "flex", alignItems: "center", background: C.panel2, border: `1px solid ${C.line}`, borderRadius: 10, padding: "0 10px" };
+const miniBtn = { flex: 1, padding: "7px 0", borderRadius: 9, cursor: "pointer", background: "transparent", color: C.muted, border: `1px solid ${C.line}`, fontSize: 12, fontWeight: 600 };
+
+function App() {
+  const [ready, setReady] = useState(false);
+  const [config, setConfig] = useState(DEFAULT_CONFIG);
+  const [entries, setEntries] = useState([]);
+  const [expenses, setExpenses] = useState([]);
+  const [transfers, setTransfers] = useState([]);
+  const [view, setView] = useState("quincena");
+  const [mes, setMes] = useState(currentMonthLabel());
+  const [huli, setHuli] = useState(""); const [ortlex, setOrtlex] = useState(""); const [extra, setExtra] = useState("");
+  const [fecha, setFecha] = useState(() => new Date().toISOString().slice(0, 10));
+  const [toast, setToast] = useState("");
+  const [cfgDraft, setCfgDraft] = useState(DEFAULT_CONFIG);
+  const [openAction, setOpenAction] = useState(null); // { bucket, type }
+  const [amt, setAmt] = useState(""); const [note, setNote] = useState(""); const [dest, setDest] = useState("");
+  const [exportCode, setExportCode] = useState(""); const [importText, setImportText] = useState("");
+  const [syncStatus, setSyncStatus] = useState("");
+  const didMount = useRef(false);
+
+  useEffect(() => { (async () => {
+    const c = await store.get("fin_config"); const e = await store.get("fin_entries"); const g = await store.get("fin_expenses"); const t = await store.get("fin_transfers");
+    if (c) { const p = { ...DEFAULT_CONFIG, ...JSON.parse(c) }; setConfig(p); setCfgDraft(p); }
+    if (e) setEntries(JSON.parse(e));
+    if (g) setExpenses(JSON.parse(g));
+    if (t) setTransfers(JSON.parse(t));
+    setReady(true);
+    const su = c ? (JSON.parse(c).syncUrl || "") : "";
+    if (su) cloudPull(su);
+  })(); }, []);
+
+  // auto-subir a la nube cuando cambian los datos (salta la primera vez para no pisar la nube al abrir)
+  useEffect(() => {
+    if (!ready || !config.syncUrl) return;
+    if (!didMount.current) { didMount.current = true; return; }
+    cloudPush();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entries, expenses, transfers, config]);
+
+  const showToast = (m) => { setToast(m); setTimeout(() => setToast(""), 2800); };
+  const ingreso = (Number(huli) || 0) + (Number(ortlex) || 0) + (Number(extra) || 0);
+  const { dist, hasDebt, construirOn } = useMemo(() => distribute(ingreso, mes, entries, expenses, transfers, config), [ingreso, mes, entries, expenses, transfers, config]);
+  const quincenaNum = entries.filter((e) => e.mes === mes).length + 1;
+  const quincenaTipo = quincenaNum === 1 ? "1ª · Inicio (30)" : quincenaNum === 2 ? "2ª · Intermedia (15)" : `${quincenaNum}ª · Extra`;
+  const foco = ingreso <= 0 ? null : construirOn ? { t: "Quincena excepcional → hoy SÍ construyes (inversión + cursos) 📈", c: "#FACC15" } : ingreso < (config.rentaMax || 0) ? { t: "Quincena floja → cubrimos lo básico, construir en cero", c: "#FB7185" } : { t: hasDebt ? "El grueso del sobrante va a tumbar deuda · construir apagado" : "Deuda apagada → el sobrante se reparte suave a ahorro y para ti", c: C.accent };
+
+  const balances = useMemo(() => balanceMap(entries, expenses, transfers), [entries, expenses, transfers]);
+  const saldoDeuda = Math.max(0, (config.saldoDeuda || 0) - (balances.deuda?.asignado || 0));
+
+  async function guardarQuincena() {
+    if (ingreso <= 0) { showToast("Pon primero cuánto cayó esta quincena"); return; }
+    const entry = { id: Date.now(), mes, fecha, total: ingreso, dist };
+    const next = [...entries, entry]; setEntries(next); await store.set("fin_entries", JSON.stringify(next));
+    setHuli(""); setOrtlex(""); setExtra(""); showToast("Guardado ✓ Ahora registra lo que gastes"); setView("apartados");
+  }
+  function closeAction() { setOpenAction(null); setAmt(""); setNote(""); setDest(""); }
+  async function guardarGasto(bucket) {
+    const a = Number(amt) || 0; if (a <= 0) { showToast("Pon el monto del gasto"); return; }
+    const g = { id: Date.now(), bucket, amount: a, note: note.trim(), fecha: new Date().toISOString().slice(0, 10) };
+    const next = [...expenses, g]; setExpenses(next); await store.set("fin_expenses", JSON.stringify(next)); closeAction(); showToast("Gasto registrado ✓");
+  }
+  async function guardarTransfer(from) {
+    const a = Number(amt) || 0; if (a <= 0) { showToast("Pon el monto"); return; }
+    if (!dest) { showToast("Elige a dónde transferir"); return; }
+    if (a > (balances[from]?.saldo || 0)) { showToast(`Solo hay ${fmt(balances[from]?.saldo || 0)} disponible`); return; }
+    const t = { id: Date.now(), from, to: dest, amount: a, fecha: new Date().toISOString().slice(0, 10) };
+    const next = [...transfers, t]; setTransfers(next); await store.set("fin_transfers", JSON.stringify(next)); closeAction(); showToast("Transferido ✓");
+  }
+  async function borrarGasto(id) { const n = expenses.filter((x) => x.id !== id); setExpenses(n); await store.set("fin_expenses", JSON.stringify(n)); }
+  async function borrarTransfer(id) { const n = transfers.filter((x) => x.id !== id); setTransfers(n); await store.set("fin_transfers", JSON.stringify(n)); }
+  async function borrarEntry(id) { const n = entries.filter((e) => e.id !== id); setEntries(n); await store.set("fin_entries", JSON.stringify(n)); }
+  async function toggleDeuda() { const next = { ...config, deudaActiva: !config.deudaActiva }; setConfig(next); setCfgDraft(next); await store.set("fin_config", JSON.stringify(next)); showToast(next.deudaActiva ? "Deuda reactivada" : "Deuda apagada 🎉"); }
+
+  async function cloudPull(url) {
+    const u = url || config.syncUrl; if (!u) return;
+    try {
+      setSyncStatus("Bajando…");
+      const r = await fetch(u, { method: "GET" });
+      const txt = await r.text();
+      if (txt && txt.trim()) {
+        const b = JSON.parse(txt);
+        if (b && (Array.isArray(b.entries) || b.config)) {
+          const nc = { ...DEFAULT_CONFIG, ...(b.config || {}), syncUrl: u };
+          const ne = Array.isArray(b.entries) ? b.entries : [];
+          const ng = Array.isArray(b.expenses) ? b.expenses : [];
+          const nt = Array.isArray(b.transfers) ? b.transfers : [];
+          setConfig(nc); setCfgDraft(nc); setEntries(ne); setExpenses(ng); setTransfers(nt);
+          await store.set("fin_config", JSON.stringify(nc)); await store.set("fin_entries", JSON.stringify(ne));
+          await store.set("fin_expenses", JSON.stringify(ng)); await store.set("fin_transfers", JSON.stringify(nt));
+          setSyncStatus("Sincronizado ✓"); return;
+        }
+      }
+      setSyncStatus("Nube vacía (aún)");
+    } catch (e) { setSyncStatus("Sin conexión a la nube"); }
+  }
+  async function cloudPush() {
+    const u = config.syncUrl; if (!u) return;
+    try {
+      setSyncStatus("Subiendo…");
+      const bundle = { v: 1, ts: Date.now(), config, entries, expenses, transfers };
+      await fetch(u, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(bundle) });
+      setSyncStatus("Sincronizado ✓");
+    } catch (e) { setSyncStatus("Sin conexión a la nube"); }
+  }
+  async function connectSync() {
+    const u = (cfgDraft.syncUrl || "").trim();
+    const next = { ...config, syncUrl: u }; setConfig(next); await store.set("fin_config", JSON.stringify(next));
+    showToast(u ? "Conectando a la nube…" : "URL borrada"); if (u) cloudPull(u);
+  }
+
+  function doExport() {
+    try {
+      const bundle = { v: 1, ts: Date.now(), config, entries, expenses, transfers };
+      const code = btoa(unescape(encodeURIComponent(JSON.stringify(bundle))));
+      setExportCode(code);
+      try { if (navigator.clipboard) navigator.clipboard.writeText(code); } catch (e) {}
+      showToast("Código listo · cópialo y pégalo en el otro");
+    } catch (e) { showToast("No se pudo generar el código"); }
+  }
+  async function doImport() {
+    try {
+      const json = decodeURIComponent(escape(atob(importText.trim())));
+      const b = JSON.parse(json);
+      if (!b || typeof b !== "object") throw new Error();
+      const nc = { ...DEFAULT_CONFIG, ...(b.config || {}) };
+      const ne = Array.isArray(b.entries) ? b.entries : [];
+      const ng = Array.isArray(b.expenses) ? b.expenses : [];
+      const nt = Array.isArray(b.transfers) ? b.transfers : [];
+      setConfig(nc); setCfgDraft(nc); setEntries(ne); setExpenses(ng); setTransfers(nt);
+      await store.set("fin_config", JSON.stringify(nc));
+      await store.set("fin_entries", JSON.stringify(ne));
+      await store.set("fin_expenses", JSON.stringify(ng));
+      await store.set("fin_transfers", JSON.stringify(nt));
+      setImportText(""); showToast("Respaldo restaurado ✓");
+    } catch (e) { showToast("Código inválido, revísalo completo"); }
+  }
+  async function guardarConfig() {
+    const ks = ["rentaMax", "serviciosMax", "despensaMax", "psicologoQ", "suscripcionesMax", "saludColchon", "umbral", "saldoDeuda"];
+    const clean = { deudaActiva: config.deudaActiva, syncUrl: (cfgDraft.syncUrl || "").trim() }; ks.forEach((k) => clean[k] = Number(cfgDraft[k]) || 0);
+    setConfig(clean); await store.set("fin_config", JSON.stringify(clean)); showToast("Config guardada ✓"); setView("quincena");
+  }
+
+  const movimientos = useMemo(() => {
+    const a = entries.map((e) => ({ tipo: "ingreso", ...e }));
+    const b = expenses.map((x) => ({ tipo: "gasto", ...x }));
+    const c = transfers.map((x) => ({ tipo: "transfer", ...x }));
+    return [...a, ...b, ...c].sort((p, q) => q.id - p.id);
+  }, [entries, expenses, transfers]);
+
+  if (!ready) return <div style={{ minHeight: "100vh", background: C.bg, color: C.muted, display: "grid", placeItems: "center", fontFamily: "Inter,system-ui,sans-serif" }}>Cargando…</div>;
+
+  const subFor = (b) => {
+    if (b.key === "deuda") return hasDebt ? "75% del sobrante" : "40% · ahorro (deuda apagada)";
+    if (b.key === "salud") return `gota 3% → colchón ${fmt(config.saludColchon)}`;
+    if ((b.key === "inversion" || b.key === "cursos") && !construirOn) return `apagado (umbral ${fmt(config.umbral)})`;
+    return b.sub;
+  };
+
+  return (
+    <div style={{ minHeight: "100vh", background: C.bg, color: C.text, fontFamily: "Inter,system-ui,sans-serif", padding: "20px 16px 60px" }}>
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Sora:wght@500;700&family=Inter:wght@400;500;600&display=swap');
+        *{box-sizing:border-box} input,select{font-family:inherit}
+        .disp{font-family:'Sora',Inter,system-ui,sans-serif}
+        .tap{transition:transform .12s ease,background .15s ease,border-color .15s ease}.tap:active{transform:scale(.98)}
+        @keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}.rise{animation:rise .28s ease both}
+        input:focus,select:focus{outline:2px solid ${C.accent};outline-offset:1px}
+        @media (prefers-reduced-motion:reduce){.rise{animation:none}.tap{transition:none}}
+      `}</style>
+
+      <div style={{ maxWidth: 460, margin: "0 auto" }}>
+        <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", marginBottom: 4 }}>
+          <h1 className="disp" style={{ fontSize: 26, fontWeight: 700, margin: 0, letterSpacing: -0.5 }}>Apartados</h1>
+          <span style={{ fontSize: 12, color: C.muted }}>de Tadeo</span>
+        </div>
+        <p style={{ color: C.muted, fontSize: 13, marginTop: 0, marginBottom: 16 }}>Pon la quincena. Las reglas deciden, no el antojo.</p>
+
+        <div style={{ display: "flex", gap: 6, marginBottom: 18 }}>
+          {[["quincena", "Quincena"], ["apartados", "Apartados"], ["config", "Config"]].map(([k, l]) => (
+            <button key={k} className="tap" onClick={() => { if (k === "config") setCfgDraft(config); setView(k); }}
+              style={{ flex: 1, padding: "9px 0", borderRadius: 10, cursor: "pointer", fontSize: 13, fontWeight: 600, background: view === k ? C.accent : C.panel, color: view === k ? "#fff" : C.muted, border: `1px solid ${view === k ? C.accent : C.line}` }}>{l}</button>
+          ))}
+        </div>
+
+        {/* QUINCENA */}
+        {view === "quincena" && (
+          <div className="rise">
+            <div style={{ ...card, padding: 14, marginBottom: 14 }}>
+              <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 6 }}>Mes (mismo para las 2 quincenas)</label>
+              <div style={{ display: "flex", gap: 8 }}>
+                <select value={mes} onChange={(e) => setMes(e.target.value)} style={{ flex: 1, background: C.panel2, color: C.text, border: `1px solid ${C.line}`, borderRadius: 10, padding: "10px", fontSize: 14 }}>{ALL_MONTHS.map((m) => <option key={m} value={m}>{m}</option>)}</select>
+                <input type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} style={{ background: C.panel2, color: C.text, border: `1px solid ${C.line}`, borderRadius: 10, padding: "10px", fontSize: 13 }} />
+              </div>
+              <div style={{ marginTop: 10, display: "inline-block", fontSize: 12, fontWeight: 600, color: C.accent, background: C.accentSoft, padding: "4px 10px", borderRadius: 999 }}>Quincena {quincenaTipo}</div>
+            </div>
+
+            <div style={{ ...card, padding: 14, marginBottom: 14 }}>
+              <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 8 }}>¿Cuánto cayó esta quincena?</label>
+              {[["Huli", huli, setHuli], ["Ortlex", ortlex, setOrtlex], ["Extra", extra, setExtra]].map(([lbl, val, set]) => (
+                <div key={lbl} style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8 }}>
+                  <span style={{ width: 64, fontSize: 13, color: C.muted }}>{lbl}</span>
+                  <div style={inputWrap}><span style={{ color: C.muted }}>$</span><input inputMode="numeric" value={val} placeholder="0" onChange={(e) => set(e.target.value.replace(/[^0-9]/g, ""))} style={moneyInput} /></div>
+                </div>
+              ))}
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginTop: 6, paddingTop: 10, borderTop: `1px solid ${C.line}` }}>
+                <span style={{ fontSize: 13, color: C.muted }}>Total</span><span className="disp" style={{ fontSize: 22, fontWeight: 700 }}>{fmt(ingreso)}</span>
+              </div>
+            </div>
+
+            {foco && (<div className="rise" style={{ ...card, padding: "10px 14px", marginBottom: 14, borderColor: foco.c, display: "flex", alignItems: "center", gap: 8 }}><span style={{ width: 8, height: 8, borderRadius: 999, background: foco.c, flexShrink: 0 }} /><span style={{ fontSize: 12.5 }}>{foco.t}</span></div>)}
+
+            {[1, 2, 3].map((nivel) => (
+              <div key={nivel}>
+                <div style={{ fontSize: 11, color: C.muted, fontWeight: 600, textTransform: "uppercase", letterSpacing: 0.6, margin: "8px 0 8px 4px" }}>{NIVELES[nivel]}</div>
+                <div style={{ display: "grid", gap: 8, marginBottom: 8 }}>
+                  {BUCKETS.filter((b) => b.nivel === nivel).map((b) => {
+                    const monto = dist[b.key] || 0;
+                    return (
+                      <div key={b.key} className="rise" style={{ ...card, padding: 13, opacity: ingreso <= 0 ? 0.5 : 1, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <div><span style={{ fontSize: 14, fontWeight: 600 }}><span style={{ marginRight: 8 }}>{b.icon}</span>{b.label}</span>
+                          <div style={{ fontSize: 11, color: C.muted, marginTop: 3 }}>{subFor(b)}</div></div>
+                        <span className="disp" style={{ fontSize: 19, fontWeight: 700, color: monto > 0 ? b.color : C.muted }}>{fmt(monto)}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+
+            <button className="tap" onClick={guardarQuincena} style={{ width: "100%", marginTop: 12, padding: "15px 0", borderRadius: 14, border: "none", cursor: "pointer", background: ingreso > 0 ? C.accent : C.panel, color: ingreso > 0 ? "#fff" : C.muted, fontSize: 16, fontWeight: 700, fontFamily: "'Sora',Inter,sans-serif" }}>Guardar quincena</button>
+          </div>
+        )}
+
+        {/* APARTADOS */}
+        {view === "apartados" && (
+          <div className="rise">
+            <div style={{ fontSize: 12, color: C.muted, marginBottom: 12, paddingLeft: 4 }}>Esto hay en cada apartado hoy. Lo que sobra se queda y rueda. Puedes transferir entre apartados.</div>
+            {[1, 2, 3].map((nivel) => (
+              <div key={nivel}>
+                <div style={{ fontSize: 11, color: C.muted, fontWeight: 600, textTransform: "uppercase", letterSpacing: 0.6, margin: "10px 0 8px 4px" }}>{NIVELES[nivel]}</div>
+                <div style={{ display: "grid", gap: 10 }}>
+                  {BUCKETS.filter((b) => b.nivel === nivel).map((b) => {
+                    const bal = balances[b.key] || { asignado: 0, gastado: 0, saldo: 0 };
+                    const open = openAction && openAction.bucket === b.key ? openAction.type : null;
+                    const colchonPct = b.key === "salud" ? Math.min(100, (bal.saldo / (config.saludColchon || 1)) * 100) : null;
+                    return (
+                      <div key={b.key} style={{ ...card, padding: 13 }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                          <div><span style={{ fontSize: 14, fontWeight: 600 }}><span style={{ marginRight: 8 }}>{b.icon}</span>{b.label}{b.key === "deuda" && !hasDebt ? " · apagada" : ""}</span>
+                            <div style={{ fontSize: 11, color: C.muted, marginTop: 3 }}>Asignado {fmt(bal.asignado)} · Gastado {fmt(bal.gastado)}</div></div>
+                          <div style={{ textAlign: "right" }}><div className="disp" style={{ fontSize: 19, fontWeight: 700, color: bal.saldo < 0 ? "#FB7185" : b.color }}>{fmt(bal.saldo)}</div><div style={{ fontSize: 10, color: C.muted }}>disponible</div></div>
+                        </div>
+                        {colchonPct !== null && (<div style={{ height: 5, background: C.panel2, borderRadius: 999, marginTop: 9, overflow: "hidden" }}><div style={{ width: `${colchonPct}%`, height: "100%", background: b.color }} /></div>)}
+
+                        {b.key === "deuda" && (
+                          <button className="tap" onClick={toggleDeuda} style={{ ...miniBtn, width: "100%", flex: "none", marginTop: 10, color: hasDebt ? "#FB7185" : "#34D399", borderColor: hasDebt ? "#FB7185" : "#34D399" }}>
+                            {hasDebt ? "Apagar deuda (ya la liquidé) 🎉" : "Reactivar deuda"}
+                          </button>
+                        )}
+
+                        {!open ? (
+                          <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+                            <button className="tap" onClick={() => { closeAction(); setOpenAction({ bucket: b.key, type: "gasto" }); }} style={miniBtn}>＋ Gasto</button>
+                            <button className="tap" onClick={() => { closeAction(); setOpenAction({ bucket: b.key, type: "transfer" }); }} style={miniBtn}>↔ Transferir</button>
+                          </div>
+                        ) : open === "gasto" ? (
+                          <div className="rise" style={{ marginTop: 10, display: "grid", gap: 8 }}>
+                            <div style={inputWrap}><span style={{ color: C.muted }}>$</span><input autoFocus inputMode="numeric" value={amt} placeholder="¿cuánto gastaste?" onChange={(e) => setAmt(e.target.value.replace(/[^0-9]/g, ""))} style={moneyInput} /></div>
+                            <input value={note} placeholder="nota (opcional)" onChange={(e) => setNote(e.target.value)} style={{ ...inputWrap, padding: "10px", color: C.text, fontSize: 13 }} />
+                            <div style={{ display: "flex", gap: 8 }}>
+                              <button className="tap" onClick={closeAction} style={{ ...miniBtn, padding: "9px 0" }}>Cancelar</button>
+                              <button className="tap" onClick={() => guardarGasto(b.key)} style={{ flex: 1, padding: "9px 0", borderRadius: 9, cursor: "pointer", background: C.accent, color: "#fff", border: "none", fontSize: 13, fontWeight: 600 }}>Guardar gasto</button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="rise" style={{ marginTop: 10, display: "grid", gap: 8 }}>
+                            <select value={dest} onChange={(e) => setDest(e.target.value)} style={{ ...inputWrap, padding: "10px", color: dest ? C.text : C.muted, fontSize: 13 }}>
+                              <option value="">¿A qué apartado?</option>
+                              {BUCKETS.filter((x) => x.key !== b.key).map((x) => <option key={x.key} value={x.key}>{x.icon} {x.label}</option>)}
+                            </select>
+                            <div style={inputWrap}><span style={{ color: C.muted }}>$</span><input inputMode="numeric" value={amt} placeholder={`máx ${fmt(bal.saldo)}`} onChange={(e) => setAmt(e.target.value.replace(/[^0-9]/g, ""))} style={moneyInput} /></div>
+                            <div style={{ display: "flex", gap: 8 }}>
+                              <button className="tap" onClick={closeAction} style={{ ...miniBtn, padding: "9px 0" }}>Cancelar</button>
+                              <button className="tap" onClick={() => guardarTransfer(b.key)} style={{ flex: 1, padding: "9px 0", borderRadius: 9, cursor: "pointer", background: C.accent, color: "#fff", border: "none", fontSize: 13, fontWeight: 600 }}>Transferir</button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+
+            <div style={{ marginTop: 20, marginBottom: 10, fontSize: 12, color: C.muted, paddingLeft: 4 }}>Movimientos</div>
+            {movimientos.length === 0 ? (<div style={{ ...card, padding: 22, textAlign: "center", color: C.muted, fontSize: 13 }}>Aún no hay nada. Guarda una quincena para empezar.</div>) :
+              movimientos.slice(0, 40).map((m) => {
+                const bk = BUCKETS.find((x) => x.key === m.bucket); const bf = BUCKETS.find((x) => x.key === m.from); const bt = BUCKETS.find((x) => x.key === m.to);
+                return (
+                  <div key={m.id} style={{ ...card, padding: "11px 13px", marginBottom: 8, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <div style={{ minWidth: 0 }}>
+                      {m.tipo === "ingreso" ? (<><div style={{ fontSize: 13.5, fontWeight: 600 }}>Quincena · {m.mes}</div><div style={{ fontSize: 11, color: C.muted }}>{m.fecha}</div></>) :
+                        m.tipo === "gasto" ? (<><div style={{ fontSize: 13.5, fontWeight: 600 }}>{bk?.icon} {bk?.label}{m.note ? ` · ${m.note}` : ""}</div><div style={{ fontSize: 11, color: C.muted }}>{m.fecha}</div></>) :
+                          (<><div style={{ fontSize: 13.5, fontWeight: 600 }}>↔ {bf?.icon}→{bt?.icon} {bt?.label}</div><div style={{ fontSize: 11, color: C.muted }}>{m.fecha} · de {bf?.label}</div></>)}
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                      <span className="disp" style={{ fontSize: 15, fontWeight: 700, color: m.tipo === "ingreso" ? "#34D399" : m.tipo === "gasto" ? "#FB7185" : C.muted }}>{m.tipo === "ingreso" ? "+" : m.tipo === "gasto" ? "−" : "↔"}{fmt(m.tipo === "ingreso" ? m.total : m.amount)}</span>
+                      <button className="tap" onClick={() => m.tipo === "ingreso" ? borrarEntry(m.id) : m.tipo === "gasto" ? borrarGasto(m.id) : borrarTransfer(m.id)} style={{ background: "transparent", border: "none", color: C.muted, cursor: "pointer", fontSize: 16, lineHeight: 1 }}>×</button>
+                    </div>
+                  </div>
+                );
+              })}
+          </div>
+        )}
+
+        {/* CONFIG */}
+        {view === "config" && (
+          <div className="rise">
+            <div style={{ ...card, padding: 16, marginBottom: 14, borderColor: "#34D399" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>☁️ Sincronizar (Google)</div>
+                {syncStatus && <span style={{ fontSize: 11, color: syncStatus.includes("Sin") ? "#FB7185" : "#34D399" }}>{syncStatus}</span>}
+              </div>
+              <div style={{ fontSize: 12, color: C.muted, marginBottom: 12 }}>Pega la URL de tu Google Apps Script (te paso los pasos). Conéctala una vez y tus datos viajan entre el cel y la compu.</div>
+              <input value={cfgDraft.syncUrl || ""} onChange={(e) => setCfgDraft({ ...cfgDraft, syncUrl: e.target.value })} placeholder="https://script.google.com/.../exec" style={{ width: "100%", background: C.panel2, color: C.text, border: `1px solid ${C.line}`, borderRadius: 10, padding: "10px", fontSize: 12, fontFamily: "monospace" }} />
+              <button className="tap" onClick={connectSync} style={{ width: "100%", marginTop: 8, padding: "10px 0", borderRadius: 10, border: "1px solid #34D399", background: "transparent", color: "#34D399", fontSize: 13, fontWeight: 600, cursor: "pointer" }}>Conectar</button>
+              {config.syncUrl && (
+                <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                  <button className="tap" onClick={() => cloudPush()} style={{ flex: 1, padding: "10px 0", borderRadius: 10, border: `1px solid ${C.line}`, background: "transparent", color: C.text, fontSize: 13, fontWeight: 600, cursor: "pointer" }}>⬆️ Subir</button>
+                  <button className="tap" onClick={() => cloudPull()} style={{ flex: 1, padding: "10px 0", borderRadius: 10, border: `1px solid ${C.line}`, background: "transparent", color: C.text, fontSize: 13, fontWeight: 600, cursor: "pointer" }}>⬇️ Bajar</button>
+                </div>
+              )}
+              <div style={{ fontSize: 11, color: C.muted, marginTop: 8 }}>Sube en un dispositivo, baja en el otro. Al abrir la app baja sola lo último. Mantén tu URL en secreto: es tu llave.</div>
+            </div>
+
+            <div style={{ ...card, padding: 16, marginBottom: 14, borderColor: C.accent }}>
+              <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 4 }}>💾 Respaldo entre dispositivos</div>
+              <div style={{ fontSize: 12, color: C.muted, marginBottom: 12 }}>Genera un código en un dispositivo y pégalo en el otro para pasar tus datos. Úsalo seguido como respaldo: así nunca pierdes nada.</div>
+              <button className="tap" onClick={doExport} style={{ width: "100%", padding: "11px 0", borderRadius: 10, border: `1px solid ${C.accent}`, background: "transparent", color: C.text, fontSize: 13.5, fontWeight: 600, cursor: "pointer" }}>Generar código de respaldo</button>
+              {exportCode && (<textarea readOnly value={exportCode} onFocus={(e) => e.target.select()} style={{ width: "100%", marginTop: 8, height: 64, background: C.panel2, color: C.muted, border: `1px solid ${C.line}`, borderRadius: 10, padding: 8, fontSize: 11, fontFamily: "monospace", resize: "none" }} />)}
+              <div style={{ borderTop: `1px solid ${C.line}`, margin: "14px 0 12px" }} />
+              <div style={{ fontSize: 12, color: C.muted, marginBottom: 8 }}>¿Tienes un código de otro dispositivo? Pégalo aquí:</div>
+              <textarea value={importText} onChange={(e) => setImportText(e.target.value)} placeholder="pega tu código de respaldo…" style={{ width: "100%", height: 64, background: C.panel2, color: C.text, border: `1px solid ${C.line}`, borderRadius: 10, padding: 8, fontSize: 11, fontFamily: "monospace", resize: "none" }} />
+              <button className="tap" onClick={doImport} style={{ width: "100%", marginTop: 8, padding: "11px 0", borderRadius: 10, border: "none", background: C.accent, color: "#fff", fontSize: 13.5, fontWeight: 700, cursor: "pointer" }}>Restaurar respaldo</button>
+              <div style={{ fontSize: 11, color: "#FB7185", marginTop: 8 }}>Restaurar reemplaza los datos de este dispositivo con los del código.</div>
+            </div>
+
+            <div style={{ ...card, padding: 16, marginBottom: 14 }}>
+              <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>Las reglas (en orden)</div>
+              <div style={{ fontSize: 12, color: C.muted, lineHeight: 1.6 }}>
+                1) Primero lo intocable: renta, servicios, despensa, psicólogo, salud (gota 3% hasta el colchón) y suscripciones. Las fijas solo reponen el faltante.<br />
+                2) Con lo que sobre: ropa (gota 3%), luego <b>{hasDebt ? "75%" : "40%"}</b> a {hasDebt ? "Deuda" : "Ahorro"} y el resto para ti.<br />
+                3) Solo si la quincena pasa <b>{fmt(config.umbral)}</b>: inversión (70%) y cursos (30%). Si no, van contra la deuda.
+              </div>
+              <div style={{ fontSize: 11.5, color: "#FACC15", marginTop: 10, background: "#2A1D0D", borderRadius: 8, padding: "8px 10px" }}>Nota: al liquidar la deuda, apágala desde la pestaña Apartados (botón en el apartado Deuda) y baja el umbral (~$15k) para que inversión y cursos se prendan más seguido.</div>
+            </div>
+
+            <div style={{ ...card, padding: 16 }}>
+              <div style={{ fontSize: 12.5, color: C.muted, marginBottom: 12 }}>Tus topes y datos reales:</div>
+              {[["rentaMax", "🏠 Tope de renta (mes)"], ["serviciosMax", "💡 Tope de servicios"], ["despensaMax", "🛒 Tope de despensa"], ["psicologoQ", "🧠 Psicólogo (por quincena)"], ["suscripcionesMax", "🎟️ Tope de suscripciones"], ["saludColchon", "🩺 Colchón de salud (meta)"], ["umbral", "📈 Umbral para construir (quincena)"], ["saldoDeuda", "📉 Saldo de deuda actual"]].map(([k, lbl]) => (
+                <div key={k} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 11 }}>
+                  <span style={{ fontSize: 13.5 }}>{lbl}</span>
+                  <div style={{ ...inputWrap, width: 145 }}><span style={{ color: C.muted }}>$</span><input inputMode="numeric" value={cfgDraft[k]} onChange={(e) => setCfgDraft({ ...cfgDraft, [k]: e.target.value.replace(/[^0-9]/g, "") })} style={{ ...moneyInput, textAlign: "right", fontSize: 15 }} /></div>
+                </div>
+              ))}
+              <div style={{ fontSize: 11.5, color: C.muted }}>Saldo de deuda hoy: {fmt(saldoDeuda)} · Deuda {hasDebt ? "activa" : "apagada"}.</div>
+              <button className="tap" onClick={guardarConfig} style={{ width: "100%", marginTop: 16, padding: "13px 0", borderRadius: 12, border: "none", cursor: "pointer", background: C.accent, color: "#fff", fontSize: 15, fontWeight: 700, fontFamily: "'Sora',Inter,sans-serif" }}>Guardar config</button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {toast && <div className="rise" style={{ position: "fixed", left: "50%", transform: "translateX(-50%)", bottom: 22, background: "#fff", color: "#140C26", padding: "11px 18px", borderRadius: 999, fontSize: 14, fontWeight: 600, boxShadow: "0 8px 24px rgba(0,0,0,.4)" }}>{toast}</div>}
+    </div>
+  );
+}
+
+
+const root = ReactDOM.createRoot(document.getElementById("root"));
+root.render(<App />);
+</script>
+</body>
+</html>
